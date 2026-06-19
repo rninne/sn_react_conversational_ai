@@ -17,6 +17,10 @@ declare global {
                         table: 'sys_scope_privilege'
                         id: '5141cf3593e10394762ff23cdd03d6ba'
                     }
+                    '6e0c0f3993a50394762ff23cdd03d659': {
+                        table: 'sys_scope_privilege'
+                        id: '6e0c0f3993a50394762ff23cdd03d659'
+                    }
                     '7d4ae6f1932dcf54762ff23cdd03d63b': {
                         table: 'sys_scope_privilege'
                         id: '7d4ae6f1932dcf54762ff23cdd03d63b'
@@ -73,6 +77,10 @@ declare global {
                         table: 'sys_scope_privilege'
                         id: 'deeba221936dcb54762ff23cdd03d63f'
                     }
+                    ebb0fff193214394762ff23cdd03d64e: {
+                        table: 'sys_scope_privilege'
+                        id: 'ebb0fff193214394762ff23cdd03d64e'
+                    }
                     fd4ae6f1932dcf54762ff23cdd03d643: {
                         table: 'sys_scope_privilege'
                         id: 'fd4ae6f1932dcf54762ff23cdd03d643'
@@ -80,6 +88,10 @@ declare global {
                     'get-agents-route': {
                         table: 'sys_ws_operation'
                         id: '7752e974563c482e8a68cca62036c842'
+                    }
+                    'init-session-route': {
+                        table: 'sys_ws_operation'
+                        id: '4862fa9f3c054b40847f30965f08eae9'
                     }
                     package_json: {
                         table: 'sys_module'
@@ -92,6 +104,10 @@ declare global {
                     src_server_getAgents_js: {
                         table: 'sys_module'
                         id: 'bf8e59f6badd40a7b0f541b52e896f14'
+                    }
+                    src_server_initSession_js: {
+                        table: 'sys_module'
+                        id: '1369bcdab2764ef78988ac1762c93f3f'
                     }
                 }
                 composite: [

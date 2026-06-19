@@ -319,25 +319,17 @@
 
 /* ─── Progress Messages ───────────────────────────────────── */
 .chat-message.progress .chat-message-bubble {
-  background: rgb(var(--now-color_surface--brand-1, 229, 242, 246));
-  border-color: rgb(var(--now-actionable--primary--background-color, 0, 128, 163));
-  color: rgb(var(--now-actionable--primary--background-color, 0, 128, 163));
+  background: rgb(var(--now-color--neutral-0, 255, 255, 255));
+  border-color: rgb(var(--now-color_surface--divider-2, 220, 223, 224));
+  color: rgb(var(--now-color--neutral-12, 55, 68, 74));
   font-size: var(--chat-font-sm);
-  font-style: italic;
-}
-
-.chat-message.progress .chat-message-bubble::before {
-  content: "⏳ ";
+  font-style: normal;
+  padding: var(--chat-spacing-sm) var(--chat-spacing-md);
 }
 
 .chat-message.progress.errored .chat-message-bubble {
-  background: rgba(228, 35, 56, 0.06);
-  border-color: rgb(228, 35, 56);
-  color: rgb(182, 28, 45);
-}
-
-.chat-message.progress.errored .chat-message-bubble::before {
-  content: "⚠️ ";
+  background: rgba(228, 35, 56, 0.04);
+  border-color: rgba(228, 35, 56, 0.3);
 }
 
 /* ─── Typing Indicator ────────────────────────────────────── */

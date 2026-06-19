@@ -1,15 +1,15 @@
 /**
- * ConversationalService - Pre-subscribe AMB streaming pattern.
+ * ConversationalService - Option B: Init → Subscribe → Send
  *
- * Architecture:
- *  1. initAMB(sessionId) — called on widget mount. Subscribes to /cs/messages/{sessionId}
- *     BEFORE any conversation starts. Buffers all incoming messages.
- *  2. setConversationFilter(conversationId) — called after POST /chat returns.
- *     Flushes buffered messages matching conversationId to the onMessage callback.
- *  3. startConversation / sendMessage — POST endpoints for sending.
- *  4. Polling fallback if AMB init fails.
+ * Three-step flow:
+ *  1. POST /init → {sessionId}
+ *  2. Subscribe to /cs/messages/{sessionId}
+ *  3. POST /chat → {conversationId} (agent triggered AFTER subscription)
+ *
+ * Then filter AMB messages by conversationId.
  */
 
+const INIT_API = '/api/x_snc_rn_react_ai/agent_service/init';
 const CHAT_API = '/api/x_snc_rn_react_ai/agent_service/chat';
 const TABLE_API = '/api/now/table/sys_cs_message';
 const POLL_INTERVAL = 2000;
@@ -17,6 +17,7 @@ const POLL_TIMEOUT = 120000;
 
 class ConversationalService {
   constructor() {
+    this._sessionId = null;
     this._conversationId = null;
     this._agentId = null;
     this._channel = null;
@@ -24,31 +25,36 @@ class ConversationalService {
     this._ambClient = null;
     this._onMessage = null;
     this._connected = false;
+    this._subscribed = false;
     this._seenMessageIds = new Set();
     this._mode = null; // 'amb' or 'poll'
-    this._buffer = [];
     this._pollTimer = null;
     this._lastTimestamp = '';
     this._pollStartTime = null;
   }
 
-  // ─── Public API ──────────────────────────────────────────────────────
+  // ─── Step 1: Init Session ────────────────────────────────────────────
 
-  /**
-   * Subscribe to the AMB channel on widget mount (BEFORE any conversation).
-   * @param {string} sessionId - The user's persistent CS session ID
-   * @returns {boolean} true if AMB connected, false if fell back to poll-ready state
-   */
-  initAMB(sessionId) {
-    if (!sessionId) {
-      console.warn('[AMB] No sessionId provided, will use polling fallback');
-      this._mode = 'poll';
-      return false;
-    }
+  async initSession() {
+    console.log('[Step 1] POST /init — getting session ID');
+    const result = await this._fetch(INIT_API, {});
+    if (result.status === 'error') throw new Error(result.message);
+    this._sessionId = result.sessionId;
+    console.log('[Step 1] ✅ Session:', this._sessionId);
+    return this._sessionId;
+  }
+
+  // ─── Step 2: Subscribe ───────────────────────────────────────────────
+
+  subscribe(sessionId) {
+    const sid = sessionId || this._sessionId;
+    if (!sid) throw new Error('No sessionId — call initSession() first');
+
+    console.log('[Step 2] Subscribing to /cs/messages/' + sid);
 
     const ambModule = window.amb;
     if (!ambModule || !ambModule.getClient) {
-      console.warn('[AMB] window.amb not available, will use polling fallback');
+      console.warn('[Step 2] AMB not available, will use polling fallback');
       this._mode = 'poll';
       return false;
     }
@@ -59,206 +65,149 @@ class ConversationalService {
       this._ambClient = client;
       this._connected = true;
 
-      const channelPath = '/cs/messages/' + sessionId;
-      console.log('[AMB] Pre-subscribing to:', channelPath);
-
+      const channelPath = '/cs/messages/' + sid;
       this._channel = client.getChannel(channelPath);
       this._subscription = this._channel.subscribe(this._handleAMBMessage.bind(this));
-
+      this._subscribed = true;
       this._mode = 'amb';
+      console.log('[Step 2] ✅ Subscribed to:', channelPath);
       return true;
     } catch (e) {
-      console.warn('[AMB] Failed to init:', e);
+      console.warn('[Step 2] ❌ AMB failed:', e);
       this._mode = 'poll';
       return false;
     }
   }
 
-  /**
-   * Set the active conversation filter. Flushes buffered messages that match.
-   * Called after POST /chat returns the conversationId.
-   * @param {string} conversationId
-   */
-  setConversationFilter(conversationId) {
-    this._conversationId = conversationId;
+  // ─── Step 3: Start Conversation (triggers agent) ─────────────────────
 
-    // Flush buffered messages that match this conversation
-    if (this._buffer.length > 0 && this._onMessage) {
-      const toFlush = this._buffer.filter(
-        (msg) => !msg.conversation || msg.conversation === conversationId
-      );
-      console.log(`[AMB] Flushing ${toFlush.length} buffered messages for conversation ${conversationId}`);
-      for (const msg of toFlush) {
-        this._onMessage(msg);
-      }
-    }
-    this._buffer = [];
-
-    // If AMB failed, start polling now that we have a conversationId
-    if (this._mode === 'poll') {
-      this._startPolling(conversationId);
-    }
-  }
-
-  /**
-   * Register the message callback.
-   * @param {Function} callback - ({content, type, isProgress, raw}) => void
-   */
-  onMessage(callback) {
-    this._onMessage = callback;
-  }
-
-  /**
-   * Start a new conversation with an AI Agent.
-   * @returns {Promise<{conversationId, executionPlanId, status}>}
-   */
   async startConversation(agentId, message) {
-    if (!agentId || !message) {
-      throw new Error('agentId and message are required');
-    }
-
+    if (!agentId || !message) throw new Error('agentId and message required');
     this._agentId = agentId;
 
-    const result = await this._fetch(CHAT_API, {
-      agent_id: agentId,
-      message: message,
-    });
+    console.log('[Step 3] POST /chat — triggering agent');
+    const result = await this._fetch(CHAT_API, { agent_id: agentId, message: message });
+    if (result.status === 'error') throw new Error(result.message);
 
-    if (result.status === 'error') {
-      throw new Error(result.message || 'Failed to start conversation');
-    }
+    this._conversationId = result.conversationId;
+    console.log('[Step 3] ✅ Conversation:', this._conversationId);
 
-    return {
-      conversationId: result.conversationId || '',
-      executionPlanId: result.executionPlanId || '',
-      status: result.status,
-    };
+    // If polling mode, start polling now
+    if (this._mode === 'poll') this._startPolling(this._conversationId);
+
+    return { conversationId: result.conversationId, executionPlanId: result.executionPlanId };
   }
 
-  /**
-   * Send a follow-up message to an existing conversation.
-   */
-  async sendMessage(conversationId, message) {
-    if (!conversationId || !message) {
-      throw new Error('conversationId and message are required');
-    }
+  // ─── Follow-up messages ──────────────────────────────────────────────
 
+  async sendMessage(conversationId, message) {
+    if (!conversationId || !message) throw new Error('conversationId and message required');
     const result = await this._fetch(CHAT_API, {
       agent_id: this._agentId || '',
       message: message,
       conversation_id: conversationId,
     });
-
-    if (result.status === 'error') {
-      throw new Error(result.message || 'Failed to send message');
-    }
-
+    if (result.status === 'error') throw new Error(result.message);
     return { status: result.status };
   }
 
-  /**
-   * Get the current delivery mode.
-   */
-  getMode() {
-    return this._mode;
-  }
+  // ─── Callback registration ──────────────────────────────────────────
 
-  setAgentId(agentId) {
-    this._agentId = agentId;
-  }
+  onMessage(callback) { this._onMessage = callback; }
+  getMode() { return this._mode; }
+  getConversationId() { return this._conversationId; }
+  getSessionId() { return this._sessionId; }
+  setAgentId(id) { this._agentId = id; }
 
-  getConversationId() {
-    return this._conversationId;
-  }
+  // ─── Reset / Destroy ─────────────────────────────────────────────────
 
-  /**
-   * Reset conversation state but keep AMB subscription alive.
-   * Used when clearing conversation to start fresh.
-   */
   reset() {
     this._conversationId = null;
-    this._buffer = [];
     this._seenMessageIds = new Set();
     this._lastTimestamp = '';
     this._stopPolling();
-    // AMB subscription stays alive — it's tied to the session, not conversation
+    // AMB stays alive — same session channel
   }
 
-  /**
-   * Full cleanup including AMB unsubscribe.
-   * Used on widget unmount.
-   */
   destroy() {
     this._stopPolling();
-    this._unsubscribeAMB();
+    if (this._subscription && this._channel) {
+      try { this._channel.unsubscribe(this._subscription); } catch (e) { /* ignore */ }
+    }
+    this._channel = null;
+    this._subscription = null;
+    this._subscribed = false;
+    this._connected = false;
     this._conversationId = null;
-    this._agentId = null;
+    this._sessionId = null;
     this._onMessage = null;
-    this._seenMessageIds = new Set();
-    this._buffer = [];
     this._mode = null;
-    this._lastTimestamp = '';
   }
 
-  // ─── AMB Message Handler ─────────────────────────────────────────────
+  // ─── AMB Handler ─────────────────────────────────────────────────────
 
   _handleAMBMessage(message) {
     try {
       if (!message || !message.data) return;
 
-      const data = message.data;
-      console.log('[AMB] Raw:', JSON.stringify(data).substring(0, 300));
-
-      // Deduplicate by sysId
-      const sysId = data.sysId || data.sys_id;
-      if (sysId) {
-        if (this._seenMessageIds.has(sysId)) return;
-        this._seenMessageIds.add(sysId);
-      }
-
-      // Extract conversation from the message
-      const msgConversation = data.conversation;
-
-      // Extract content from payload
-      const extracted = this._parsePayloadFromData(data.payload || data.content);
-      if (!extracted.content) return;
-
-      // If we have a conversationId filter, check it matches
-      if (this._conversationId && msgConversation && msgConversation !== this._conversationId) {
+      // CServerAMBProcessor structure: message.data.data is the MessageDto
+      const messageDto = message.data.data;
+      if (!messageDto) {
+        console.log('[AMB] ⏭️ No messageDto (message.data.data is empty)');
         return;
       }
 
-      // If no conversationId set yet, buffer the message
-      if (!this._conversationId) {
-        this._buffer.push({ ...extracted, conversation: msgConversation });
+      console.log('[AMB] Raw:', messageDto.conversationId, messageDto.richControl?.uiType, messageDto.messageId);
+
+      // Dedup by messageId
+      const msgId = messageDto.messageId;
+
+      // Filter: only outbound messages
+      if (messageDto.direction !== 'outbound') {
+        console.log('[AMB] ⏭️ Not outbound:', messageDto.direction);
         return;
       }
 
-      // Deliver to callback
+      // Filter by conversationId (if set)
+      if (this._conversationId && messageDto.conversationId && messageDto.conversationId !== this._conversationId) {
+        console.log('[AMB] ⏭️ Wrong conversation:', messageDto.conversationId, '!==', this._conversationId);
+        return;
+      }
+
+      // Extract content from richControl
+      const rc = messageDto.richControl;
+      if (!rc) {
+        console.log('[AMB] ⏭️ No richControl');
+        return;
+      }
+
+      const extracted = this._parsePayload(rc);
+      if (!extracted.content) {
+        console.log('[AMB] ⏭️ No content extracted from', rc.uiType);
+        return;
+      }
+
+      // Dedup: for updates (updateToPreviousMessage=true), allow through to update progress
+      if (!messageDto.updateToPreviousMessage) {
+        if (msgId && this._seenMessageIds.has(msgId)) {
+          console.log('[AMB] ⏭️ Duplicate messageId:', msgId);
+          return;
+        }
+        if (msgId) this._seenMessageIds.add(msgId);
+      }
+
+      console.log('[AMB] ✅', extracted.type, extracted.content.substring(0, 80));
       if (this._onMessage) {
         this._onMessage(extracted);
+      } else {
+        console.log('[AMB] ⚠️ No onMessage callback registered!');
       }
     } catch (e) {
-      console.error('[AMB] Error processing message:', e);
+      console.error('[AMB] Error:', e);
     }
   }
 
-  // ─── AMB Lifecycle ───────────────────────────────────────────────────
-
-  _unsubscribeAMB() {
-    if (this._subscription && this._channel) {
-      try {
-        this._channel.unsubscribe(this._subscription);
-      } catch (e) {
-        // ignore
-      }
-    }
-    this._channel = null;
-    this._subscription = null;
-    this._connected = false;
-  }
-
-  // ─── Polling Fallback ────────────────────────────────────────────────
+  // ─── Polling fallback ────────────────────────────────────────────────
 
   _startPolling(conversationId) {
     this._stopPolling();
@@ -328,22 +277,6 @@ class ConversationalService {
 
   // ─── Content Extraction ──────────────────────────────────────────────
 
-  /**
-   * Parse payload from AMB message data (which comes as raw string or object).
-   */
-  _parsePayloadFromData(payloadRaw) {
-    if (!payloadRaw) return { content: '', type: 'unknown' };
-
-    let payload;
-    try {
-      payload = typeof payloadRaw === 'string' ? JSON.parse(payloadRaw) : payloadRaw;
-    } catch (e) {
-      return { content: String(payloadRaw), type: 'text' };
-    }
-
-    return this._parsePayload(payload);
-  }
-
   _extractContentFromRecord(msg) {
     if (!msg.payload) return { content: '', type: 'unknown', raw: msg };
 
@@ -375,13 +308,12 @@ class ConversationalService {
     // DynamicLoaderRichControl — progress/status
     if (uiType === 'DynamicLoaderRichControl') {
       const progressMsgs = payload.progressMessages || [];
-      const latest = progressMsgs.length > 0 ? progressMsgs[progressMsgs.length - 1] : null;
       return {
-        content: payload.lastCompletedMessage || (latest && latest.message) || payload.header || '',
+        content: payload.lastCompletedMessage || payload.header || '',
         type: 'progress',
         isProgress: true,
         isClosed: payload.isControlClosed || false,
-        status: latest ? latest.status : '',
+        steps: progressMsgs,
         raw,
       };
     }
@@ -397,19 +329,17 @@ class ConversationalService {
     return { content, type: uiType || 'unknown', raw };
   }
 
-  // ─── Fetch ───────────────────────────────────────────────────────────
+  // ─── Fetch helper ────────────────────────────────────────────────────
 
   async _fetch(url, body) {
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
     if (window.g_ck) headers['X-UserToken'] = window.g_ck;
-
-    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
-    if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(`API Error (${response.status}): ${errorText}`);
+    const resp = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+    if (!resp.ok) {
+      const errorText = await resp.text();
+      throw new Error(`API Error (${resp.status}): ${errorText}`);
     }
-
-    const data = await response.json();
+    const data = await resp.json();
     return data.result || data;
   }
 }

@@ -1,20 +1,21 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import ConversationalService from '../services/ConversationalService.js';
+import ProgressStepper from './ProgressStepper.jsx';
 import './ChatWidget.css';
 
 /**
- * ChatWidget - Pre-subscribe AMB streaming pattern.
+ * ChatWidget - Option B: True 3-step AMB streaming.
  *
- * Flow:
- *  1. On mount, initAMB(sessionId) subscribes to the user's persistent session channel
- *  2. User sends first message → startConversation() → gets conversationId
- *  3. setConversationFilter(conversationId) flushes buffered messages + starts filtering
- *  4. Subsequent messages → sendMessage(conversationId, message)
- *  5. Agent responses arrive via AMB push → displayed in chat
+ * Flow on first message:
+ *  1. POST /init → {sessionId}
+ *  2. Subscribe to /cs/messages/{sessionId} (AMB channel OPEN)
+ *  3. POST /chat → {conversationId} (agent triggered AFTER subscription)
+ *  4. Filter AMB messages by conversationId
+ *
+ * For follow-up messages, AMB is already open — just sendMessage().
  *
  * Props:
  *  @param {string} [agentId] - AI Agent sys_id (required for conversation)
- *  @param {string} [sessionId] - Persistent CS session ID for AMB pre-subscribe
  *  @param {string} [title='AI Assistant'] - Widget header title
  *  @param {string} [subtitle='Powered by ServiceNow AI'] - Widget subtitle
  *  @param {string} [placeholder='Type a message...'] - Input placeholder text
@@ -26,7 +27,6 @@ import './ChatWidget.css';
  */
 export default function ChatWidget({
   agentId = '',
-  sessionId = '',
   title = 'AI Assistant',
   subtitle = 'Powered by ServiceNow AI',
   placeholder = 'Type a message...',
@@ -47,7 +47,6 @@ export default function ChatWidget({
   const inputRef = useRef(null);
   const serviceRef = useRef(null);
   const typingTimeoutRef = useRef(null);
-  const ambInitRef = useRef(false);
 
   /**
    * Handle incoming AMB messages from the agent.
@@ -71,7 +70,11 @@ export default function ChatWidget({
             updated[updated.length - 1] = {
               ...lastMsg,
               content: msg.content || lastMsg.content,
-              metadata: { ...lastMsg.metadata, status: msg.status, isClosed: msg.isClosed },
+              metadata: {
+                ...lastMsg.metadata,
+                isClosed: msg.isClosed,
+                steps: msg.steps || lastMsg.metadata.steps || [],
+              },
             };
             return updated;
           }
@@ -80,7 +83,12 @@ export default function ChatWidget({
             role: 'assistant',
             content: msg.content,
             timestamp: new Date(),
-            metadata: { isProgress: true, status: msg.status, isClosed: msg.isClosed, type: msg.type },
+            metadata: {
+              isProgress: true,
+              isClosed: msg.isClosed,
+              steps: msg.steps || [],
+              type: msg.type,
+            },
           }];
         });
         return;
@@ -103,7 +111,7 @@ export default function ChatWidget({
     [onResponseReceived]
   );
 
-  // Initialize the conversational service and pre-subscribe AMB
+  // Initialize the conversational service
   useEffect(() => {
     serviceRef.current = new ConversationalService();
     if (agentId) {
@@ -112,13 +120,6 @@ export default function ChatWidget({
 
     // Register message callback
     serviceRef.current.onMessage(handleAmbMessage);
-
-    // Pre-subscribe to AMB if sessionId is available
-    if (sessionId && !ambInitRef.current) {
-      const success = serviceRef.current.initAMB(sessionId);
-      ambInitRef.current = true;
-      console.log('[ChatWidget] AMB init:', success ? 'connected' : 'will use polling');
-    }
 
     // Add welcome message
     if (welcomeMessage) {
@@ -140,7 +141,7 @@ export default function ChatWidget({
         clearTimeout(typingTimeoutRef.current);
       }
     };
-  }, [agentId, sessionId, welcomeMessage, handleAmbMessage]);
+  }, [agentId, welcomeMessage, handleAmbMessage]);
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {
@@ -155,7 +156,7 @@ export default function ChatWidget({
   }, [isOpen]);
 
   /**
-   * Handle sending a message (first message starts conversation, subsequent ones follow up).
+   * Handle sending a message — true Option B 3-step flow on first message.
    */
   const handleSendMessage = useCallback(async () => {
     const message = inputValue.trim();
@@ -194,13 +195,21 @@ export default function ChatWidget({
 
     try {
       if (!conversationId) {
-        // First message: start a new conversation
+        // ─── Option B: Three explicit steps ─────────────────────
+        // Step 1: Get session
+        console.log('[ChatWidget] Step 1: POST /init — get session');
+        const sessionId = await serviceRef.current.initSession();
+
+        // Step 2: Subscribe to AMB channel (BEFORE agent is triggered)
+        console.log('[ChatWidget] Step 2: Subscribe to AMB channel');
+        serviceRef.current.subscribe(sessionId);
+
+        // Step 3: Start conversation (triggers agent AFTER subscription)
+        console.log('[ChatWidget] Step 3: POST /chat — trigger agent');
         const result = await serviceRef.current.startConversation(agentId, message);
 
         if (result.conversationId) {
           setConversationId(result.conversationId);
-          // Set conversation filter — flushes buffered AMB messages and starts filtering
-          serviceRef.current.setConversationFilter(result.conversationId);
         } else {
           throw new Error('No conversation ID returned from server');
         }
@@ -345,7 +354,7 @@ export default function ChatWidget({
       <div className={`chat-mode-badge ${conversationId ? 'mode-direct' : 'mode-demo'}`}>
         {conversationId
           ? `🔗 Streaming (${serviceRef.current?.getMode() || '...'})`
-          : `⚡ Ready (${serviceRef.current?.getMode() || '...'})`}
+          : `⚡ Ready (${serviceRef.current?.getMode() || 'idle'})`}
       </div>
 
       {/* Messages */}
@@ -353,7 +362,7 @@ export default function ChatWidget({
         {messages.map((msg, index) => (
           <div
             key={index}
-            className={`chat-message ${msg.role} ${msg.metadata?.error ? 'error' : ''} ${msg.metadata?.isProgress ? 'progress' : ''} ${msg.metadata?.status === 'ERRORED' ? 'errored' : ''}`}
+            className={`chat-message ${msg.role} ${msg.metadata?.error ? 'error' : ''} ${msg.metadata?.isProgress ? 'progress' : ''} ${msg.metadata?.steps?.some(s => s.status === 'ERRORED') ? 'errored' : ''}`}
           >
             {msg.role === 'assistant' && (
               <div className="chat-message-avatar">
@@ -363,8 +372,19 @@ export default function ChatWidget({
               </div>
             )}
             <div className="chat-message-bubble">
-              <div className="chat-message-content">{renderContent(msg.content)}</div>
-              <div className="chat-message-time">{formatTime(msg.timestamp)}</div>
+              <div className="chat-message-content">
+                {msg.metadata?.isProgress ? (
+                  <ProgressStepper
+                    steps={msg.metadata.steps || []}
+                    isClosed={msg.metadata.isClosed || false}
+                  />
+                ) : (
+                  renderContent(msg.content)
+                )}
+              </div>
+              {!msg.metadata?.isProgress && (
+                <div className="chat-message-time">{formatTime(msg.timestamp)}</div>
+              )}
             </div>
           </div>
         ))}

@@ -1,10 +1,10 @@
 /**
  * AgentService - Fetches AI Agents from our custom Scripted REST API.
- * 
+ *
  * Uses: GET /api/x_snc_rn_react_ai/agent_service/agents
- * 
- * Returns both the agents array AND the user's persistent CS sessionId
- * (used for pre-subscribing to AMB before any conversation starts).
+ *
+ * Returns just the agents array. Session lookup is now handled
+ * by POST /init via ConversationalService.
  */
 export class AgentService {
     constructor() {
@@ -12,8 +12,8 @@ export class AgentService {
     }
 
     /**
-     * Fetch all AI agents and the user's persistent session ID.
-     * @returns {Promise<{agents: Array, sessionId: string}>}
+     * Fetch all AI agents.
+     * @returns {Promise<Array>} Array of agent objects
      */
     async list() {
         try {
@@ -34,20 +34,17 @@ export class AgentService {
             // ServiceNow REST wraps body in 'result'
             const result = data.result
 
-            // The server returns {agents: [...], sessionId: "..."}
+            // The server returns {agents: [...]}
             if (result && typeof result === 'object' && Array.isArray(result.agents)) {
-                return {
-                    agents: result.agents,
-                    sessionId: result.sessionId || '',
-                }
+                return result.agents
             }
 
-            // Fallback: if result is an array directly (old format)
+            // Fallback: if result is an array directly
             if (Array.isArray(result)) {
-                return { agents: result, sessionId: '' }
+                return result
             }
 
-            return { agents: [], sessionId: '' }
+            return []
         } catch (error) {
             console.error('Error fetching AI agents:', error)
             throw error
@@ -57,7 +54,7 @@ export class AgentService {
     // Get a single agent by sys_id
     async get(sysId) {
         try {
-            const { agents } = await this.list()
+            const agents = await this.list()
             return agents.find((a) => a.sys_id === sysId) || null
         } catch (error) {
             console.error(`Error fetching agent ${sysId}:`, error)

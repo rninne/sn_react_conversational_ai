@@ -14,7 +14,6 @@ export default function App() {
     const [error, setError] = useState(null)
     const [agents, setAgents] = useState([])
     const [selectedAgent, setSelectedAgent] = useState(null)
-    const [sessionId, setSessionId] = useState('')
 
     const incidentService = useMemo(() => new IncidentService(), [])
     const agentService = useMemo(() => new AgentService(), [])
@@ -36,12 +35,8 @@ export default function App() {
     const fetchAgents = async () => {
         try {
             const result = await agentService.list()
-            // AgentService now returns {agents: [...], sessionId: "..."}
-            setAgents(result.agents)
-            if (result.sessionId) {
-                setSessionId(result.sessionId)
-                console.log('[App] Got persistent sessionId:', result.sessionId)
-            }
+            // AgentService now returns just an array of agents
+            setAgents(result)
         } catch (err) {
             console.error('Failed to load agents:', err)
             // Non-blocking: agents list will just be empty
@@ -170,9 +165,7 @@ export default function App() {
 
             <ChatWidget
                 key={selectedAgent ? getAgentSysId() : 'demo'}
-                mode={getChatMode()}
                 agentId={getAgentSysId()}
-                sessionId={sessionId}
                 title="Incident AI Assistant"
                 subtitle={selectedAgent ? `Connected to ${typeof selectedAgent.name === 'object' ? selectedAgent.name.display_value : selectedAgent.name}` : 'Ask me about incidents'}
                 welcomeMessage="Hi! I'm your Incident AI Assistant. I can help you create, update, find, or resolve incidents. What would you like to do?"
