@@ -317,6 +317,29 @@
   color: rgba(255, 255, 255, 0.7);
 }
 
+/* ─── Progress Messages ───────────────────────────────────── */
+.chat-message.progress .chat-message-bubble {
+  background: rgb(var(--now-color_surface--brand-1, 229, 242, 246));
+  border-color: rgb(var(--now-actionable--primary--background-color, 0, 128, 163));
+  color: rgb(var(--now-actionable--primary--background-color, 0, 128, 163));
+  font-size: var(--chat-font-sm);
+  font-style: italic;
+}
+
+.chat-message.progress .chat-message-bubble::before {
+  content: "⏳ ";
+}
+
+.chat-message.progress.errored .chat-message-bubble {
+  background: rgba(228, 35, 56, 0.06);
+  border-color: rgb(228, 35, 56);
+  color: rgb(182, 28, 45);
+}
+
+.chat-message.progress.errored .chat-message-bubble::before {
+  content: "⚠️ ";
+}
+
 /* ─── Typing Indicator ────────────────────────────────────── */
 .chat-typing-indicator {
   display: flex;

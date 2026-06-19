@@ -36,8 +36,7 @@
             response.setStatus(200);
             response.setBody({
                 status: 'success',
-                conversationId: conversationId,
-                message: 'Follow-up message sent'
+                conversationId: conversationId
             });
             return;
         }
@@ -70,6 +69,7 @@
         }
 
         var data = result.data || {};
+
         response.setStatus(200);
         response.setBody({
             status: 'success',

@@ -3,16 +3,18 @@ import ConversationalService from '../services/ConversationalService.js';
 import './ChatWidget.css';
 
 /**
- * ChatWidget - A React conversational AI component using polling for agent responses.
+ * ChatWidget - Pre-subscribe AMB streaming pattern.
  *
  * Flow:
- *  1. User sends first message → startConversation(agentId, message) → gets conversationId
- *  2. Start polling sys_cs_message for agent responses
- *  3. Subsequent messages → sendMessage(conversationId, message)
- *  4. Agent responses arrive via polling → displayed in chat
+ *  1. On mount, initAMB(sessionId) subscribes to the user's persistent session channel
+ *  2. User sends first message → startConversation() → gets conversationId
+ *  3. setConversationFilter(conversationId) flushes buffered messages + starts filtering
+ *  4. Subsequent messages → sendMessage(conversationId, message)
+ *  5. Agent responses arrive via AMB push → displayed in chat
  *
  * Props:
  *  @param {string} [agentId] - AI Agent sys_id (required for conversation)
+ *  @param {string} [sessionId] - Persistent CS session ID for AMB pre-subscribe
  *  @param {string} [title='AI Assistant'] - Widget header title
  *  @param {string} [subtitle='Powered by ServiceNow AI'] - Widget subtitle
  *  @param {string} [placeholder='Type a message...'] - Input placeholder text
@@ -24,6 +26,7 @@ import './ChatWidget.css';
  */
 export default function ChatWidget({
   agentId = '',
+  sessionId = '',
   title = 'AI Assistant',
   subtitle = 'Powered by ServiceNow AI',
   placeholder = 'Type a message...',
@@ -44,12 +47,77 @@ export default function ChatWidget({
   const inputRef = useRef(null);
   const serviceRef = useRef(null);
   const typingTimeoutRef = useRef(null);
+  const ambInitRef = useRef(false);
 
-  // Initialize the conversational service
+  /**
+   * Handle incoming AMB messages from the agent.
+   */
+  const handleAmbMessage = useCallback(
+    (msg) => {
+      // Clear typing indicator
+      setIsTyping(false);
+      if (typingTimeoutRef.current) {
+        clearTimeout(typingTimeoutRef.current);
+        typingTimeoutRef.current = null;
+      }
+
+      // Progress messages update the last progress bubble or add new one
+      if (msg.isProgress) {
+        setMessages((prev) => {
+          const lastMsg = prev[prev.length - 1];
+          // Update existing progress message in-place
+          if (lastMsg && lastMsg.metadata?.isProgress) {
+            const updated = [...prev];
+            updated[updated.length - 1] = {
+              ...lastMsg,
+              content: msg.content || lastMsg.content,
+              metadata: { ...lastMsg.metadata, status: msg.status, isClosed: msg.isClosed },
+            };
+            return updated;
+          }
+          // Add new progress message
+          return [...prev, {
+            role: 'assistant',
+            content: msg.content,
+            timestamp: new Date(),
+            metadata: { isProgress: true, status: msg.status, isClosed: msg.isClosed, type: msg.type },
+          }];
+        });
+        return;
+      }
+
+      // Regular message
+      const responseMessage = {
+        role: 'assistant',
+        content: msg.content,
+        timestamp: new Date(),
+        metadata: { type: msg.type },
+      };
+
+      setMessages((prev) => [...prev, responseMessage]);
+
+      if (onResponseReceived) {
+        onResponseReceived(responseMessage);
+      }
+    },
+    [onResponseReceived]
+  );
+
+  // Initialize the conversational service and pre-subscribe AMB
   useEffect(() => {
     serviceRef.current = new ConversationalService();
     if (agentId) {
       serviceRef.current.setAgentId(agentId);
+    }
+
+    // Register message callback
+    serviceRef.current.onMessage(handleAmbMessage);
+
+    // Pre-subscribe to AMB if sessionId is available
+    if (sessionId && !ambInitRef.current) {
+      const success = serviceRef.current.initAMB(sessionId);
+      ambInitRef.current = true;
+      console.log('[ChatWidget] AMB init:', success ? 'connected' : 'will use polling');
     }
 
     // Add welcome message
@@ -66,13 +134,13 @@ export default function ChatWidget({
     // Cleanup on unmount
     return () => {
       if (serviceRef.current) {
-        serviceRef.current.reset();
+        serviceRef.current.destroy();
       }
       if (typingTimeoutRef.current) {
         clearTimeout(typingTimeoutRef.current);
       }
     };
-  }, [agentId, welcomeMessage]);
+  }, [agentId, sessionId, welcomeMessage, handleAmbMessage]);
 
   // Auto-scroll to bottom on new messages
   useEffect(() => {
@@ -85,34 +153,6 @@ export default function ChatWidget({
       setTimeout(() => inputRef.current?.focus(), 100);
     }
   }, [isOpen]);
-
-  /**
-   * Handle incoming AMB messages from the agent.
-   */
-  const handleAmbMessage = useCallback(
-    (msg) => {
-      // Clear typing indicator
-      setIsTyping(false);
-      if (typingTimeoutRef.current) {
-        clearTimeout(typingTimeoutRef.current);
-        typingTimeoutRef.current = null;
-      }
-
-      const responseMessage = {
-        role: 'assistant',
-        content: msg.content,
-        timestamp: new Date(),
-        metadata: { isBot: msg.isBot, direction: msg.direction },
-      };
-
-      setMessages((prev) => [...prev, responseMessage]);
-
-      if (onResponseReceived) {
-        onResponseReceived(responseMessage);
-      }
-    },
-    [onResponseReceived]
-  );
 
   /**
    * Handle sending a message (first message starts conversation, subsequent ones follow up).
@@ -159,10 +199,8 @@ export default function ChatWidget({
 
         if (result.conversationId) {
           setConversationId(result.conversationId);
-          // Start polling for agent responses
-          serviceRef.current.startPolling(result.conversationId, handleAmbMessage, (err) => {
-            console.warn('Polling error:', err);
-          });
+          // Set conversation filter — flushes buffered AMB messages and starts filtering
+          serviceRef.current.setConversationFilter(result.conversationId);
         } else {
           throw new Error('No conversation ID returned from server');
         }
@@ -189,7 +227,7 @@ export default function ChatWidget({
         },
       ]);
     }
-  }, [inputValue, isTyping, agentId, conversationId, onMessageSent, handleAmbMessage]);
+  }, [inputValue, isTyping, agentId, conversationId, onMessageSent]);
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -199,7 +237,7 @@ export default function ChatWidget({
   };
 
   const handleClearChat = () => {
-    // Unsubscribe from AMB and reset
+    // Reset conversation state but keep AMB alive
     if (serviceRef.current) {
       serviceRef.current.reset();
     }
@@ -215,12 +253,6 @@ export default function ChatWidget({
         ? [{ role: 'assistant', content: welcomeMessage, timestamp: new Date() }]
         : []
     );
-
-    // Re-initialize service with agent ID
-    serviceRef.current = new ConversationalService();
-    if (agentId) {
-      serviceRef.current.setAgentId(agentId);
-    }
   };
 
   const formatTime = (date) => {
@@ -311,7 +343,9 @@ export default function ChatWidget({
 
       {/* Connection status indicator */}
       <div className={`chat-mode-badge ${conversationId ? 'mode-direct' : 'mode-demo'}`}>
-        {conversationId ? '🔗 Connected' : '⚡ Ready'}
+        {conversationId
+          ? `🔗 Streaming (${serviceRef.current?.getMode() || '...'})`
+          : `⚡ Ready (${serviceRef.current?.getMode() || '...'})`}
       </div>
 
       {/* Messages */}
@@ -319,7 +353,7 @@ export default function ChatWidget({
         {messages.map((msg, index) => (
           <div
             key={index}
-            className={`chat-message ${msg.role} ${msg.metadata?.error ? 'error' : ''}`}
+            className={`chat-message ${msg.role} ${msg.metadata?.error ? 'error' : ''} ${msg.metadata?.isProgress ? 'progress' : ''} ${msg.metadata?.status === 'ERRORED' ? 'errored' : ''}`}
           >
             {msg.role === 'assistant' && (
               <div className="chat-message-avatar">
